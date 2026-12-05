@@ -4,7 +4,9 @@ use crate::content::truncate::{
     collapse_at_indent, find_head_n, find_nest_threshold, truncate_head_lines,
 };
 use crate::fs_tree::{LocCounter, Node};
+use crate::hotspot::{self, HeatMap};
 use crate::language::detect_lang;
+use crate::output::hotspots::{commits_label, render_hot_spots};
 use crate::output::stats::Stats;
 use crate::profile::EmojiMapper;
 use crate::render::pipeline::{build_ir, AggregationContext, IrDir, IrFile};
@@ -17,6 +19,7 @@ pub struct PipeRenderer<'a> {
     emoji_mapper: EmojiMapper,
     stats: Stats,
     loc_counter: LocCounter,
+    heat: Option<&'a HeatMap>,
     output: String,
 }
 
@@ -27,8 +30,15 @@ impl<'a> PipeRenderer<'a> {
             emoji_mapper: EmojiMapper::new(false), // no emoji in pipe mode
             stats: Stats::new(),
             loc_counter: LocCounter::new(args.loc.clone()),
+            heat: None,
             output: String::new(),
         }
+    }
+
+    /// Annotate files with their git change history (`--hot`).
+    pub fn with_heat(mut self, heat: Option<&'a HeatMap>) -> Self {
+        self.heat = heat;
+        self
     }
 
     fn render_ir_dir(&mut self, dir: &IrDir, prefix: &str) {
@@ -59,8 +69,19 @@ impl<'a> PipeRenderer<'a> {
             self.output.push_str(branch);
             self.output.push_str(&file.name);
 
+            let mut notes = Vec::new();
             if let Some(loc) = file.loc {
-                self.output.push_str(&format!("  ({} lines)", loc));
+                notes.push(format!("{} lines", loc));
+            }
+            if let (Some(heat), Some(map)) = (file.heat, self.heat) {
+                notes.push(format!(
+                    "{}/{}",
+                    commits_label(heat.commits),
+                    map.span.label
+                ));
+            }
+            if !notes.is_empty() {
+                self.output.push_str(&format!("  ({})", notes.join(", ")));
             }
 
             self.output.push('\n');
@@ -217,6 +238,7 @@ impl<'a> Renderer for PipeRenderer<'a> {
             emoji_mapper: &self.emoji_mapper,
             stats: &mut self.stats,
             loc_counter: &self.loc_counter,
+            heat: self.heat,
         };
 
         let ir = build_ir(root, &mut ctx);
@@ -229,6 +251,11 @@ impl<'a> Renderer for PipeRenderer<'a> {
         if self.args.should_show_stats() {
             self.output.push('\n');
             self.output.push_str(&self.render_stats(&self.stats));
+            if let Some(heat) = self.heat {
+                self.output.push('\n');
+                self.output
+                    .push_str(&render_hot_spots(&ir.hot_files(), heat, hotspot::now()));
+            }
         }
 
         // Append file contents if -c is enabled
@@ -274,6 +301,8 @@ mod tests {
             contents: false,
             max_chars: None,
             contents_mode: ContentsMode::Head,
+            hot: false,
+            hot_since: None,
             safe: true,
             unsafe_mode: false,
             filter_rules: vec![],

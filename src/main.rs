@@ -2,6 +2,7 @@ mod cli;
 mod content;
 mod domain;
 mod fs_tree;
+mod hotspot;
 mod language;
 mod output;
 mod profile;
@@ -59,15 +60,40 @@ fn main() -> io::Result<()> {
 
     let mut animation_runner = AnimationRunner::new(show_animation, progress_tracker.clone());
 
+    // Read git history for --hot while the tree is walked
+    let heat_job = args.hot_span().map(|span| {
+        let dir = root_path.clone();
+        std::thread::spawn(move || hotspot::collect(&dir, &span))
+    });
+
     // Build tree using unified WalkBuilder approach
     let root_node = build_tree(&args.target, &args, &root_path, &display_root)?;
 
     // Stop animation once tree is built
     animation_runner.complete();
 
+    let heat = heat_job.and_then(|job| match job.join() {
+        Ok(Ok(heat)) => {
+            if heat.shallow {
+                eprintln!(
+                    "Warning: --hot: shallow clone, so commits before its depth are not counted"
+                );
+            }
+            Some(heat)
+        }
+        Ok(Err(reason)) => {
+            eprintln!("Warning: --hot: {}; hot spots skipped", reason);
+            None
+        }
+        Err(_) => {
+            eprintln!("Warning: --hot: reading git history failed; hot spots skipped");
+            None
+        }
+    });
+
     // Create terminal capabilities and renderer
     let capabilities = TerminalCapabilities::new();
-    let mut renderer = render::create_renderer(&args, &capabilities);
+    let mut renderer = render::create_renderer(&args, &capabilities, heat.as_ref());
     let output = renderer.render_tree(&root_node);
 
     // Print to stdout
