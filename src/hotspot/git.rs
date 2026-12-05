@@ -10,6 +10,8 @@ use std::process::{Command, Stdio};
 pub struct CommitMeta {
     /// Committer time, in Unix seconds.
     pub time: i64,
+    /// Author, as an index into the authors seen (emails are not kept).
+    pub author: u32,
 }
 
 /// The counted commits that touched one file, and the lines they changed.
@@ -22,12 +24,18 @@ pub struct FileLog {
 }
 
 /// Parsed `git log`: counted commits and, per file, which of them touched it.
+/// Files are keyed by their current name: changes made before a rename count
+/// toward the renamed file.
 #[derive(Debug, Default)]
 pub struct Log {
     pub commits: Vec<CommitMeta>,
     pub files: HashMap<PathBuf, FileLog>,
     /// Commits left out because they touched more than `BULK_COMMIT_FILES` files.
     pub skipped_bulk: usize,
+    /// Author email → index.
+    authors: HashMap<String, u32>,
+    /// Former path → current path, for renames seen so far (newer commits).
+    renamed: HashMap<PathBuf, PathBuf>,
 }
 
 /// Read the change history of `dir` within the last `days` days.
@@ -43,14 +51,14 @@ pub fn read_log(dir: &Path, days: u32) -> Result<(Log, bool), String> {
         .args([
             "log",
             "--no-merges",
-            "--no-renames",
+            "--find-renames",
             "--no-color",
             "--no-textconv",
             "--no-ext-diff",
             "--numstat",
             "-z",
             "--relative",
-            "--format=%x01%ct",
+            "--format=%x01%ct%x02%aE",
         ])
         .arg(format!("--since={}.days.ago", days))
         .args(["--", "."])
@@ -91,34 +99,62 @@ fn is_shallow(dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Parse `git log --numstat -z --format=%x01%ct` output.
+/// Parse `git log --numstat -z --find-renames --format=%x01%ct%x02%aE` output.
 ///
-/// The output is a NUL-separated token stream: a commit header `\x01<time>`
-/// followed by one `<added>\t<deleted>\t<path>` token per file (the first one
-/// prefixed by a newline). Binary files report `-` for both counts.
+/// The output is a NUL-separated token stream. A commit starts with a header
+/// `\x01<time>\x02<author email>`, followed by one `<added>\t<deleted>\t<path>`
+/// token per file (the first one prefixed by a newline). A renamed file has
+/// an empty path there, and its old and new paths follow as two tokens of
+/// their own. Binary files report `-` for both counts.
+///
+/// git lists the newest commit first, so by the time a commit is recorded
+/// every later rename is known, and its files are recorded under their
+/// current names.
 pub fn parse_log(out: &[u8]) -> Log {
     let mut log = Log::default();
     let mut commit: Option<Commit> = None;
+    let mut tokens = out.split(|b| *b == 0);
 
-    for token in out.split(|b| *b == 0) {
+    while let Some(token) = tokens.next() {
         if let Some(header) = token.strip_prefix(b"\x01") {
             if let Some(done) = commit.take() {
                 log.record(done);
             }
-            let time = std::str::from_utf8(header)
-                .ok()
-                .and_then(|s| s.trim().parse().ok())
-                .unwrap_or(0);
+            let header = String::from_utf8_lossy(header);
+            let (time, author) = header.split_once('\x02').unwrap_or((&header, ""));
             commit = Some(Commit {
-                time,
+                time: time.trim().parse().unwrap_or(0),
+                author: author.trim().to_string(),
                 entries: Vec::new(),
             });
             continue;
         }
+        let Some(commit) = commit.as_mut() else {
+            continue;
+        };
         let token = token.strip_prefix(b"\n").unwrap_or(token);
-        if let (Some(commit), Some(entry)) = (commit.as_mut(), parse_numstat(token)) {
-            commit.entries.push(entry);
-        }
+        let Some((added, deleted, path)) = parse_numstat(token) else {
+            continue;
+        };
+        let entry = if path.is_empty() {
+            let (Some(from), Some(to)) = (tokens.next(), tokens.next()) else {
+                break;
+            };
+            Entry {
+                path: to_path(to),
+                renamed_from: Some(to_path(from)),
+                added,
+                deleted,
+            }
+        } else {
+            Entry {
+                path: to_path(path),
+                renamed_from: None,
+                added,
+                deleted,
+            }
+        };
+        commit.entries.push(entry);
     }
     if let Some(done) = commit {
         log.record(done);
@@ -126,60 +162,114 @@ pub fn parse_log(out: &[u8]) -> Log {
     log
 }
 
-/// One commit of the log: its committer time and `(path, added, deleted)` per file.
+/// One commit of the log.
 struct Commit {
     time: i64,
-    entries: Vec<(PathBuf, u64, u64)>,
+    author: String,
+    entries: Vec<Entry>,
+}
+
+/// One file changed by a commit.
+struct Entry {
+    path: PathBuf,
+    renamed_from: Option<PathBuf>,
+    added: u64,
+    deleted: u64,
 }
 
 impl Log {
     fn record(&mut self, commit: Commit) {
+        // Name every file as it is called today, then note this commit's
+        // renames for the older commits still to come. Doing it in that
+        // order keeps a file created under a name another file was renamed
+        // away from in the same commit apart from it.
+        let current: Vec<PathBuf> = commit
+            .entries
+            .iter()
+            .map(|e| self.renamed.get(&e.path).unwrap_or(&e.path).clone())
+            .collect();
+        for (entry, name) in commit.entries.iter().zip(&current) {
+            if let Some(from) = &entry.renamed_from {
+                self.renamed.insert(from.clone(), name.clone());
+            }
+        }
+
+        // A bulk commit is not counted, but its renames (a moved directory)
+        // still carry the older history over.
         if commit.entries.len() > BULK_COMMIT_FILES {
             self.skipped_bulk += 1;
             return;
         }
-        let entries: Vec<_> = commit
-            .entries
+        let entries: Vec<(PathBuf, &Entry)> = current
             .into_iter()
-            .filter(|(path, _, _)| !is_noise(path))
+            .zip(&commit.entries)
+            .filter(|(name, _)| !is_noise(name))
             .collect();
         if entries.is_empty() {
             return;
         }
+
+        let next_author = self.authors.len() as u32;
+        let author = *self
+            .authors
+            .entry(commit.author.clone())
+            .or_insert(next_author);
         let id = self.commits.len() as u32;
-        self.commits.push(CommitMeta { time: commit.time });
-        for (path, added, deleted) in entries {
-            let file = self.files.entry(path).or_default();
+        self.commits.push(CommitMeta {
+            time: commit.time,
+            author,
+        });
+        for (name, entry) in entries {
+            let file = self.files.entry(name).or_default();
             // A path listed twice in one commit still counts the commit once.
             if file.commits.last() != Some(&id) {
                 file.commits.push(id);
             }
-            file.added += added;
-            file.deleted += deleted;
+            file.added += entry.added;
+            file.deleted += entry.deleted;
         }
     }
 }
 
-fn parse_numstat(token: &[u8]) -> Option<(PathBuf, u64, u64)> {
+/// Split a numstat token into its counts and path (empty for a rename).
+fn parse_numstat(token: &[u8]) -> Option<(u64, u64, &[u8])> {
     let mut parts = token.splitn(3, |b| *b == b'\t');
     let added = parts.next()?;
     let deleted = parts.next()?;
-    let path = parts.next().filter(|p| !p.is_empty())?;
+    let path = parts.next()?;
     // `-` marks a binary file: it changed, but has no line counts.
-    let count = |field: &[u8]| std::str::from_utf8(field).ok()?.parse::<u64>().ok();
-    let path = PathBuf::from(std::str::from_utf8(path).ok()?);
-    Some((path, count(added).unwrap_or(0), count(deleted).unwrap_or(0)))
+    let count = |field: &[u8]| {
+        std::str::from_utf8(field)
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    Some((count(added), count(deleted), path))
+}
+
+fn to_path(bytes: &[u8]) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
 
-    /// Build `git log` output: per commit, its time and numstat entries.
+    /// Build `git log` output: per commit, its time and numstat entries, all
+    /// by one author. A rename entry is written `"<a>\t<d>\t\0<old>\0<new>"`.
     pub fn log_bytes(commits: &[(i64, &[&str])]) -> Vec<u8> {
+        let commits: Vec<_> = commits
+            .iter()
+            .map(|(time, entries)| (*time, "dev@example.com", *entries))
+            .collect();
+        log_bytes_by(&commits)
+    }
+
+    /// Like `log_bytes`, with each commit's author email.
+    pub fn log_bytes_by(commits: &[(i64, &str, &[&str])]) -> Vec<u8> {
         let mut out = Vec::new();
-        for (time, entries) in commits {
-            out.extend_from_slice(format!("\x01{}\0\n", time).as_bytes());
+        for (time, author, entries) in commits {
+            out.extend_from_slice(format!("\x01{}\x02{}\0\n", time, author).as_bytes());
             // Only the first entry of a commit follows a newline.
             for entry in entries.iter() {
                 out.extend_from_slice(entry.as_bytes());
@@ -253,6 +343,56 @@ pub(super) mod tests {
         assert_eq!(log.files.len(), 1);
         assert!(log.files.contains_key(Path::new("src/main.rs")));
         assert_eq!(log.commits.len(), 1);
+    }
+
+    #[test]
+    fn parse_log_carries_history_over_renames() {
+        let log = parse_log(&log_bytes(&[
+            (4, &["1\t0\tsrc/c.rs"]),
+            (3, &["0\t0\t\0src/b.rs\0src/c.rs"]),
+            (2, &["2\t1\t\0src/a.rs\0src/b.rs"]),
+            (1, &["5\t0\tsrc/a.rs"]),
+        ]));
+        let c = file(&log, "src/c.rs");
+        assert_eq!(
+            (c.commits.as_slice(), c.added, c.deleted),
+            (&[0, 1, 2, 3][..], 8, 1)
+        );
+        assert_eq!(log.files.len(), 1);
+    }
+
+    #[test]
+    fn parse_log_keeps_a_new_file_apart_from_the_one_renamed_away() {
+        // One commit renames a.rs to b.rs and creates a new a.rs.
+        let log = parse_log(&log_bytes(&[
+            (2, &["0\t0\t\0a.rs\0b.rs", "1\t0\ta.rs"]),
+            (1, &["3\t0\ta.rs"]),
+        ]));
+        assert_eq!(file(&log, "a.rs").commits, [0]);
+        assert_eq!(file(&log, "b.rs").commits, [0, 1]);
+    }
+
+    #[test]
+    fn parse_log_follows_renames_in_skipped_bulk_commits() {
+        let moves: Vec<String> = (0..=BULK_COMMIT_FILES)
+            .map(|i| format!("0\t0\t\0old/f{}.rs\0new/f{}.rs", i, i))
+            .collect();
+        let moves: Vec<&str> = moves.iter().map(|s| s.as_str()).collect();
+        let log = parse_log(&log_bytes(&[(2, &moves), (1, &["4\t0\told/f0.rs"])]));
+        assert_eq!(log.skipped_bulk, 1);
+        assert_eq!(file(&log, "new/f0.rs").commits, [0]);
+        assert!(!log.files.contains_key(Path::new("old/f0.rs")));
+    }
+
+    #[test]
+    fn parse_log_numbers_authors() {
+        let log = parse_log(&log_bytes_by(&[
+            (3, "a@x", &["1\t0\tf.rs"]),
+            (2, "b@x", &["1\t0\tf.rs"]),
+            (1, "a@x", &["1\t0\tf.rs"]),
+        ]));
+        let authors: Vec<u32> = log.commits.iter().map(|c| c.author).collect();
+        assert_eq!(authors, [0, 1, 0]);
     }
 
     #[test]
