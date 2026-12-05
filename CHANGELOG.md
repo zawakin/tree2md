@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-05
+
 ### Added
 - Directories now show hot spot totals too: `src/  (21 commits/90d)` counts the commits that touched anything beneath the directory (each commit once). With `-L`, directories at the depth limit still report their hidden contents, and the "Hot spots" ranking lists files below the limit; previously both stopped at the depth limit. The filters still decide which files count. In the terminal the ten hottest directories are marked with 🔥 like files.
 - `--hot-top N` shows only the N hottest files and the directories leading to them; with `-c` only their contents are included.
@@ -17,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Hot spot history follows renames: commits made before a file was renamed now count toward its current name, including renames inside skipped bulk commits (a moved directory). Previously a rename started the file's history over.
+
+### Security
+- Releases are published to crates.io with trusted publishing: the release workflow exchanges its GitHub OIDC token for a crates.io token valid for that job only, instead of using a long-lived API token stored in the repository.
 
 ## [0.13.0] - 2026-12-05
 
@@ -414,7 +419,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hidden file support
 - Multi-language support (English/Japanese)
 
-[Unreleased]: https://github.com/zawakin/tree2md/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/zawakin/tree2md/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/zawakin/tree2md/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/zawakin/tree2md/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/zawakin/tree2md/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/zawakin/tree2md/compare/v0.11.0...v0.12.0
