@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 pub struct FileHeat {
     /// Commits that touched it (for a directory: anything beneath it).
     pub commits: u32,
+    /// Distinct authors of those commits.
+    pub authors: u32,
     pub added: u64,
     pub deleted: u64,
     /// Committer time of the most recent commit, in Unix seconds.
@@ -120,19 +122,27 @@ impl HeatMap {
             deleted: log.deleted,
             ..FileHeat::default()
         };
+        let mut authors = Vec::with_capacity(log.commits.len());
         for &id in &log.commits {
-            let time = self.commits[id as usize].time;
-            heat.last_commit = heat.last_commit.max(time);
-            let age_days = (self.now - time).max(0) as f64 / 86_400.0;
+            let commit = self.commits[id as usize];
+            heat.last_commit = heat.last_commit.max(commit.time);
+            let age_days = (self.now - commit.time).max(0) as f64 / 86_400.0;
             heat.recency += 0.5f64.powf(age_days / RECENCY_HALF_LIFE_DAYS);
+            authors.push(commit.author);
         }
+        authors.sort_unstable();
+        authors.dedup();
+        heat.authors = authors.len() as u32;
         heat
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::git::{parse_log, tests::log_bytes};
+    use super::super::git::{
+        parse_log,
+        tests::{log_bytes, log_bytes_by},
+    };
     use super::*;
 
     const DAY: i64 = 86_400;
@@ -190,6 +200,22 @@ mod tests {
         );
         assert!((m.get(Path::new("new.rs")).unwrap().recency - 1.0).abs() < 1e-9);
         assert!((m.get(Path::new("old.rs")).unwrap().recency - 0.75).abs() < 1e-9);
+    }
+
+    #[test]
+    fn authors_are_counted_per_file_and_directory() {
+        let log = parse_log(&log_bytes_by(&[
+            (3, "a@x", &["1\t0\tsrc/a.rs"]),
+            (2, "b@x", &["1\t0\tsrc/a.rs", "1\t0\tsrc/b.rs"]),
+            (1, "a@x", &["1\t0\tsrc/b.rs"]),
+        ]));
+        let m = HeatMap::new(Span::default(), log, false, 3);
+        assert_eq!(m.get(Path::new("src/a.rs")).unwrap().authors, 2);
+        assert_eq!(m.get(Path::new("src/b.rs")).unwrap().authors, 2);
+        assert_eq!(m.get_dir(Path::new("src")).unwrap().authors, 2);
+
+        let solo = map(&[(2, &["1\t0\tx.rs"]), (1, &["1\t0\tx.rs"])], 2);
+        assert_eq!(solo.get(Path::new("x.rs")).unwrap().authors, 1);
     }
 
     #[test]

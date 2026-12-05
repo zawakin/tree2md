@@ -1,7 +1,7 @@
 use crate::cli::{Args, ContentsMode};
 use crate::content::io::is_binary_extension;
 use crate::content::truncate::{
-    collapse_at_indent, find_head_n, find_nest_threshold, truncate_head_lines,
+    collapse_at_indent, find_head_n_weighted, find_nest_threshold, truncate_head_lines,
 };
 use crate::fs_tree::{LocCounter, Node};
 use crate::hotspot::{self, FileHeat, HotSpots};
@@ -146,15 +146,7 @@ impl<'a> PipeRenderer<'a> {
         let readable_strs: Vec<&str> = contents.iter().filter_map(|c| c.as_deref()).collect();
 
         match &self.args.contents_mode {
-            ContentsMode::Head => {
-                let n = find_head_n(&readable_strs, max_chars);
-                for (file, content) in files.iter().zip(contents.iter()) {
-                    if let Some(content) = content {
-                        let (truncated, omitted) = truncate_head_lines(content, n);
-                        self.emit_file_section(file, &truncated, omitted);
-                    }
-                }
-            }
+            ContentsMode::Head => self.emit_heads(&files, &contents, max_chars),
             ContentsMode::Nest => {
                 let threshold = find_nest_threshold(&readable_strs, max_chars);
                 match threshold {
@@ -169,16 +161,37 @@ impl<'a> PipeRenderer<'a> {
                     }
                     None => {
                         // Nest couldn't fit even at threshold=0, fall back to head
-                        let n = find_head_n(&readable_strs, max_chars);
-                        for (file, content) in files.iter().zip(contents.iter()) {
-                            if let Some(content) = content {
-                                let (truncated, omitted) = truncate_head_lines(content, n);
-                                self.emit_file_section(file, &truncated, omitted);
-                            }
-                        }
+                        self.emit_heads(&files, &contents, max_chars);
                     }
                 }
             }
+        }
+    }
+
+    /// Emit the first lines of each readable file, as many as fit in
+    /// `max_chars`. With `--hot`, a file that changed more keeps more lines:
+    /// its share is weighted by `head_weight`.
+    fn emit_heads(&mut self, files: &[&IrFile], contents: &[Option<String>], max_chars: usize) {
+        let readable: Vec<(&IrFile, &str)> = files
+            .iter()
+            .zip(contents)
+            .filter_map(|(f, c)| Some((*f, c.as_deref()?)))
+            .collect();
+        let texts: Vec<&str> = readable.iter().map(|(_, c)| *c).collect();
+        let weights: Vec<usize> = readable.iter().map(|(f, _)| self.head_weight(f)).collect();
+        let n = find_head_n_weighted(&texts, &weights, max_chars);
+        for ((file, content), weight) in readable.into_iter().zip(weights) {
+            let (truncated, omitted) = truncate_head_lines(content, n.saturating_mul(weight));
+            self.emit_file_section(file, &truncated, omitted);
+        }
+    }
+
+    /// Head budget weight of a file: `1 + log2(1 + commits)` with `--hot`
+    /// (1 commit → 2, 3 → 3, 7 → 4, …), 1 otherwise.
+    fn head_weight(&self, file: &IrFile) -> usize {
+        match (self.hot, file.heat) {
+            (Some(_), Some(heat)) => 1 + (heat.commits as usize + 1).ilog2() as usize,
+            _ => 1,
         }
     }
 

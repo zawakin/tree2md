@@ -50,10 +50,12 @@ pub fn render_hot_spots(hot: &HotSpots, now: i64) -> String {
             Metric::Commits | Metric::Churn => String::new(),
         };
         out.push_str(&format!(
-            "{}. {}: {}, +{}/-{}{}, {}\n",
+            "{}. {}: {}, {} author{}, +{}/-{}{}, {}\n",
             i + 1,
             file.path.display(),
             commits_label(h.commits),
+            h.authors,
+            if h.authors == 1 { "" } else { "s" },
             h.added,
             h.deleted,
             detail,

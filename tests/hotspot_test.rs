@@ -19,6 +19,11 @@ fn now() -> i64 {
 /// Run git in `dir`, isolated from the user's and system git config, with
 /// author and committer dated `days_ago` days back.
 fn git(dir: &Path, days_ago: i64, args: &[&str]) {
+    git_as(dir, days_ago, "test@example.com", args);
+}
+
+/// Like `git`, committing as `author` (an email).
+fn git_as(dir: &Path, days_ago: i64, author: &str, args: &[&str]) {
     let date = format!("{} +0000", now() - days_ago * DAY);
     let out = Command::new("git")
         .arg("-C")
@@ -27,7 +32,7 @@ fn git(dir: &Path, days_ago: i64, args: &[&str]) {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_AUTHOR_NAME", "Test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_AUTHOR_EMAIL", author)
         .env("GIT_COMMITTER_NAME", "Test")
         .env("GIT_COMMITTER_EMAIL", "test@example.com")
         .env("GIT_AUTHOR_DATE", &date)
@@ -103,7 +108,7 @@ fn hot_spots_section_ranks_the_most_changed_files_first() {
 
     assert!(
         out.contains(
-            "**Hot spots** (commits in the last 90d):\n1. src/hot.rs: 3 commits, +3/-3, 10d ago\n2. src/warm.rs: 1 commit, +1/-1, 5d ago\n"
+            "**Hot spots** (commits in the last 90d):\n1. src/hot.rs: 3 commits, 1 author, +3/-3, 10d ago\n2. src/warm.rs: 1 commit, 1 author, +1/-1, 5d ago\n"
         ),
         "{}",
         out
@@ -359,14 +364,14 @@ fn hot_metric_changes_the_ranking() {
 
     let (out, _) = run_ok(&[p(&root), "--hot-metric".into(), "churn".into()]);
     assert!(
-        out.contains("**Hot spots** (last 90d, by lines changed):\n1. src/big.rs: 1 commit, +40/-0, 1d ago\n"),
+        out.contains("**Hot spots** (last 90d, by lines changed):\n1. src/big.rs: 1 commit, 1 author, +40/-0, 1d ago\n"),
         "{}",
         out
     );
 
     let (out, _) = run_ok(&[p(&root), "--hot-metric".into(), "risk".into()]);
     assert!(
-        out.contains("1. src/big.rs: 1 commit, +40/-0, 40 lines, 1d ago"),
+        out.contains("1. src/big.rs: 1 commit, 1 author, +40/-0, 40 lines, 1d ago"),
         "{}",
         out
     );
@@ -375,7 +380,7 @@ fn hot_metric_changes_the_ranking() {
     // warm.rs (5 days ago) outweighs nothing; hot.rs has three commits 10 days ago.
     assert!(out.contains("by recency"), "{}", out);
     assert!(
-        out.contains("1. src/hot.rs: 3 commits, +3/-3, score "),
+        out.contains("1. src/hot.rs: 3 commits, 1 author, +3/-3, score "),
         "{}",
         out
     );
@@ -393,6 +398,84 @@ fn hot_options_reject_invalid_values() {
         assert!(!success, "{:?} should fail", args);
         assert!(err.contains(args[0]), "{:?}: {}", args, err);
     }
+}
+
+#[test]
+fn history_follows_a_renamed_file() {
+    let (_tmp, root) = repo();
+    git(&root, 1, &["mv", "src/hot.rs", "src/renamed.rs"]);
+    git(&root, 1, &["commit", "-q", "-m", "rename"]);
+    let (out, _) = run_ok(&[p(&root), "--hot".into()]);
+
+    // The three edits made as hot.rs, plus the rename itself.
+    assert!(
+        out.contains("renamed.rs  (1 lines, 4 commits/90d)"),
+        "{}",
+        out
+    );
+    assert!(out.contains("1. src/renamed.rs: 4 commits"), "{}", out);
+    assert!(!out.contains("hot.rs"), "{}", out);
+}
+
+#[test]
+fn ranking_counts_distinct_authors() {
+    let (_tmp, root) = repo();
+    fs::write(root.join("src/hot.rs"), "fn hot() { 4 }\n").unwrap();
+    git_as(
+        &root,
+        1,
+        "other@example.com",
+        &["commit", "-q", "-am", "edit"],
+    );
+    let (out, _) = run_ok(&[p(&root), "--hot".into()]);
+
+    assert!(
+        out.contains("1. src/hot.rs: 4 commits, 2 authors, "),
+        "{}",
+        out
+    );
+    assert!(
+        out.contains("2. src/warm.rs: 1 commit, 1 author, "),
+        "{}",
+        out
+    );
+    assert!(!out.contains("example.com"), "{}", out);
+}
+
+#[test]
+fn max_chars_gives_hot_files_more_of_the_budget() {
+    let lines: String = (1..=20).map(|i| format!("line {:02}\n", i)).collect();
+    let (_tmp, root) = FixtureBuilder::new()
+        .file("a_cold.txt", &lines)
+        .file("b_hot.txt", "")
+        .build();
+    git(&root, 200, &["init", "-q"]);
+    git(&root, 200, &["add", "."]);
+    git(&root, 200, &["commit", "-q", "-m", "initial"]);
+    // 7 commits: weight 1 + log2(8) = 4, against 1 for the unchanged file.
+    for i in 1..=7 {
+        let body = if i == 7 {
+            lines.clone()
+        } else {
+            format!("draft {}\n", i)
+        };
+        commit(&root, 2, &["b_hot.txt"], &body);
+    }
+    let args = |hot: bool| {
+        let mut a = vec![p(&root), "-c".into(), "--max-chars".into(), "100".into()];
+        if hot {
+            a.push("--hot".into());
+        }
+        a
+    };
+
+    let (out, _) = run_ok(&args(true));
+    assert!(out.contains("line 08\n... (12 lines omitted)"), "{}", out);
+    assert!(out.contains("line 02\n... (18 lines omitted)"), "{}", out);
+
+    // Without --hot both files get the same share.
+    let (out, _) = run_ok(&args(false));
+    assert_eq!(out.matches("... (14 lines omitted)").count(), 2, "{}", out);
 }
 
 /// A line that differs between calls, so each commit has a real change.

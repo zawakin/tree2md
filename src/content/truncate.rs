@@ -12,29 +12,51 @@ pub fn truncate_head_lines(content: &str, n: usize) -> (String, usize) {
 
 /// Find the largest n such that taking the first n lines of each file
 /// keeps total chars <= max_chars. Uses binary search.
+#[cfg(test)]
 pub fn find_head_n(file_contents: &[&str], max_chars: usize) -> usize {
+    find_head_n_weighted(file_contents, &vec![1; file_contents.len()], max_chars)
+}
+
+/// Like `find_head_n`, but file `i` keeps the first `n * weights[i]` lines:
+/// a file of weight 3 keeps three times as many lines as one of weight 1.
+/// A weight of 0 counts as 1.
+pub fn find_head_n_weighted(file_contents: &[&str], weights: &[usize], max_chars: usize) -> usize {
     if file_contents.is_empty() {
         return 0;
     }
+    let weight = |i: usize| weights.get(i).copied().unwrap_or(1).max(1);
 
-    let max_lines = file_contents
+    // Smallest n at which every file is complete
+    let max_n = file_contents
         .iter()
-        .map(|c| c.lines().count())
+        .enumerate()
+        .map(|(i, c)| c.lines().count().div_ceil(weight(i)))
         .max()
         .unwrap_or(0);
 
-    // Check if n=max_lines already fits
-    if total_chars_at_head_n(file_contents, max_lines) <= max_chars {
-        return max_lines;
+    let total_chars = |n: usize| -> usize {
+        file_contents
+            .iter()
+            .enumerate()
+            .map(|(i, content)| {
+                truncate_head_lines(content, n.saturating_mul(weight(i)))
+                    .0
+                    .len()
+            })
+            .sum()
+    };
+
+    if total_chars(max_n) <= max_chars {
+        return max_n;
     }
 
     // Binary search: lo is always feasible, hi is always infeasible
     let mut lo: usize = 0;
-    let mut hi: usize = max_lines;
+    let mut hi: usize = max_n;
 
     while lo < hi {
         let mid = lo + (hi - lo).div_ceil(2);
-        if total_chars_at_head_n(file_contents, mid) <= max_chars {
+        if total_chars(mid) <= max_chars {
             lo = mid;
         } else {
             hi = mid - 1;
@@ -42,16 +64,6 @@ pub fn find_head_n(file_contents: &[&str], max_chars: usize) -> usize {
     }
 
     lo
-}
-
-fn total_chars_at_head_n(file_contents: &[&str], n: usize) -> usize {
-    file_contents
-        .iter()
-        .map(|content| {
-            let (truncated, _) = truncate_head_lines(content, n);
-            truncated.len()
-        })
-        .sum()
 }
 
 /// Collapse lines with indent > threshold into `... (N lines)` markers.
@@ -191,6 +203,21 @@ mod tests {
         assert_eq!(r2, "e\nf");
         assert_eq!(o1, 2);
         assert_eq!(o2, 2);
+    }
+
+    #[test]
+    fn test_find_head_n_weighted_gives_heavier_files_more_lines() {
+        let file: String = (1..=20)
+            .map(|i| format!("line {:02}", i))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let files = [file.as_str(), file.as_str()];
+        // n = 2: 8 + 2 lines = 63 + 15 chars; n = 3 would need 95 + 23.
+        assert_eq!(find_head_n_weighted(&files, &[4, 1], 100), 2);
+        // Equal weights split the same budget evenly.
+        assert_eq!(find_head_n_weighted(&files, &[1, 1], 100), 6);
+        // A weight of 0 counts as 1.
+        assert_eq!(find_head_n_weighted(&files, &[0, 0], 100), 6);
     }
 
     #[test]

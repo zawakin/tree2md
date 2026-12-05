@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--sort hot` orders each directory's entries hottest first (directories still before files).
 - `--hot-metric {commits,recency,churn,risk}` chooses what makes a file hot for the ranking, the 🔥 marks, `--hot-top` and `--sort hot`: number of commits (default), commits weighted by age (half-life 30 days), lines changed, or lines changed × file size.
 - `--hot-top`, `--sort hot` and `--hot-metric` imply `--hot`.
+- With `--hot`, `-c --max-chars` (head mode) gives files that changed more a larger share of the budget: a file keeps `1 + log2(1 + commits)` times the lines of an unchanged one.
+- The "Hot spots" ranking shows how many authors changed each file (counted by email, respecting `.mailmap`; emails are not printed).
+
+### Changed
+- Hot spot history follows renames: commits made before a file was renamed now count toward its current name, including renames inside skipped bulk commits (a moved directory). Previously a rename started the file's history over.
 
 ## [0.13.0] - 2026-12-05
 

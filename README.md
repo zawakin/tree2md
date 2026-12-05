@@ -179,8 +179,8 @@ Each changed file and directory gets its commit count, and a ranked list follows
 └── main.rs  (195 lines, 4 commits/1y)
 
 **Hot spots** (commits in the last 1y):
-1. cli.rs: 10 commits, +280/-305, today
-2. fs_tree/build.rs: 8 commits, +233/-130, 1mo ago
+1. cli.rs: 10 commits, 1 author, +280/-305, today
+2. fs_tree/build.rs: 8 commits, 2 authors, +233/-130, 1mo ago
 ```
 
 A directory's count is the number of commits that touched anything beneath it, so with `-L` the directories at the depth limit still show how busy their hidden contents are, and the ranking still lists files below the limit. In the terminal the ten hottest files and directories are marked with 🔥 and their commit count.
@@ -192,6 +192,8 @@ tree2md --hot-top 10           # only the 10 hottest files (and their directorie
 tree2md --sort hot             # hottest first within each directory
 tree2md -c --hot-top 5         # contents of the 5 hottest files, for an AI agent
 ```
+
+With `-c --max-chars`, the budget favors what is being edited: in the default `head` mode a file keeps `1 + log2(1 + commits)` times the lines an unchanged file keeps (1 commit → 2×, 3 → 3×, 7 → 4×). Combine with `--sort hot` to also put the hottest files first.
 
 `--hot-metric` decides what "hot" means for the ranking, the 🔥 marks, `--hot-top` and `--sort hot`:
 
@@ -205,7 +207,8 @@ tree2md -c --hot-top 5         # contents of the 5 hottest files, for an AI agen
 - Only files the filters show are counted and ranked: `-I`/`-X`, `--paths-from`, gitignore and the safety filter apply as usual, so an excluded secret file never appears however often it changed.
 - Lockfiles (`Cargo.lock`, `package-lock.json`, `go.sum`, …) and changelogs are left out: they change with every dependency bump or release.
 - Commits that touch more than 50 files (mass reformatting, renames, vendoring) are skipped and the count of skipped commits is shown in the header.
-- Merge commits are not counted. A renamed file's history before the rename is not carried over.
+- History follows renames: commits made under a file's old name count toward its current name. Merge commits are not counted.
+- Authors are counted by email (respecting `.mailmap`); emails are never printed.
 - Outside a git repository `--hot` prints a warning and the tree is shown without it. In a shallow clone only the fetched history is counted.
 
 ---
