@@ -138,6 +138,9 @@ This checks that the file was built by this repository's release workflow from t
 |------|-------------|
 | `--hot` | Mark the files that changed most often in git history |
 | `--hot-since <SPAN>` | History window: `30d`, `12w`, `6m`, `1y` (default: `90d`). Implies `--hot` |
+| `--hot-top <N>` | Show only the N hottest files and their directories. Implies `--hot` |
+| `--sort {name\|hot}` | Order within each directory; `hot` puts the most changed first. Implies `--hot` |
+| `--hot-metric <METRIC>` | What makes a file hot: `commits` (default), `recency`, `churn`, `risk`. Implies `--hot` |
 
 See [Hot spots](#hot-spots) below.
 
@@ -168,20 +171,38 @@ tree2md --hot                  # last 90 days
 tree2md src --hot-since 6m     # a subdirectory, last 6 months
 ```
 
-Each changed file gets its commit count, and a ranked list follows the stats:
+Each changed file and directory gets its commit count, and a ranked list follows the stats:
 
 ```
-├── cli.rs  (427 lines, 9 commits/1y)
-└── main.rs  (140 lines, 3 commits/1y)
+├── fs_tree/  (9 commits/1y)
+├── cli.rs  (478 lines, 10 commits/1y)
+└── main.rs  (195 lines, 4 commits/1y)
 
 **Hot spots** (commits in the last 1y):
-1. cli.rs: 9 commits, +251/-305, 3mo ago
+1. cli.rs: 10 commits, +280/-305, today
 2. fs_tree/build.rs: 8 commits, +233/-130, 1mo ago
 ```
 
-In the terminal, the ten hottest files are marked with 🔥 and their commit count.
+A directory's count is the number of commits that touched anything beneath it, so with `-L` the directories at the depth limit still show how busy their hidden contents are, and the ranking still lists files below the limit. In the terminal the ten hottest files and directories are marked with 🔥 and their commit count.
 
-- Only files shown in the tree are counted and ranked: `-I`/`-X`, `-L`, gitignore and the safety filter apply as usual, so an excluded secret file never appears however often it changed.
+Narrow it down or reorder it:
+
+```bash
+tree2md --hot-top 10           # only the 10 hottest files (and their directories)
+tree2md --sort hot             # hottest first within each directory
+tree2md -c --hot-top 5         # contents of the 5 hottest files, for an AI agent
+```
+
+`--hot-metric` decides what "hot" means for the ranking, the 🔥 marks, `--hot-top` and `--sort hot`:
+
+| Metric | Ranks by |
+|--------|----------|
+| `commits` | Number of commits (default) |
+| `recency` | Commits weighted by age: a commit's weight halves every 30 days |
+| `churn` | Lines added + deleted |
+| `risk` | Lines changed × file size: big files that keep changing, the usual refactoring candidates (directories rank by churn) |
+
+- Only files the filters show are counted and ranked: `-I`/`-X`, `--paths-from`, gitignore and the safety filter apply as usual, so an excluded secret file never appears however often it changed.
 - Lockfiles (`Cargo.lock`, `package-lock.json`, `go.sum`, …) and changelogs are left out: they change with every dependency bump or release.
 - Commits that touch more than 50 files (mass reformatting, renames, vendoring) are skipped and the count of skipped commits is shown in the header.
 - Merge commits are not counted. A renamed file's history before the rename is not carried over.

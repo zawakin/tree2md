@@ -1,4 +1,4 @@
-use crate::hotspot::{parse_span, Span};
+use crate::hotspot::{parse_span, Metric, Span};
 use clap::error::ErrorKind;
 use clap::{Parser, ValueEnum};
 
@@ -75,6 +75,14 @@ pub enum LocMode {
     Accurate,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SortOrder {
+    /// Alphabetical (directories first)
+    Name,
+    /// Most changed first (directories first); implies --hot
+    Hot,
+}
+
 #[derive(Debug, Clone, PartialEq, ValueEnum)]
 pub enum ContentsMode {
     /// Keep the first N characters per file (line-boundary cut)
@@ -107,6 +115,9 @@ OUTPUT MODES (auto-detected):
 HOT SPOTS:
   --hot                Mark files that changed most often in git history
   --hot-since 30d      History window (d, w, m, y; default 90d)
+  --hot-top 10         Show only the 10 hottest files
+  --sort hot           Hottest first within each directory
+  --hot-metric risk    Rank by commits|recency|churn|risk
 
 FILTERING:
   -L N                 Limit depth to N levels
@@ -292,6 +303,37 @@ pub struct Args {
     )]
     pub hot_since: Option<Span>,
 
+    /// Show only the N hottest files and their directories. Implies --hot
+    #[arg(
+        long = "hot-top",
+        value_name = "N",
+        value_parser = parse_top,
+        help_heading = "Hot spots",
+        hide_short_help = true
+    )]
+    pub hot_top: Option<usize>,
+
+    /// What makes a file hot (default: commits). Implies --hot
+    #[arg(
+        long = "hot-metric",
+        value_enum,
+        value_name = "METRIC",
+        help_heading = "Hot spots",
+        hide_short_help = true
+    )]
+    pub hot_metric: Option<Metric>,
+
+    /// Order within each directory: name, or hot (hottest first; implies --hot)
+    #[arg(
+        long = "sort",
+        value_enum,
+        default_value = "name",
+        value_name = "ORDER",
+        help_heading = "Hot spots",
+        hide_short_help = true
+    )]
+    pub sort: SortOrder,
+
     // ==================== Safety & Security ====================
     /// Apply safety filters (enabled by default)
     #[arg(long = "safe", help_heading = "Safety", hide_short_help = true)]
@@ -307,6 +349,13 @@ pub struct Args {
     /// on this order.
     #[arg(skip)]
     pub filter_rules: Vec<FilterRule>,
+}
+
+fn parse_top(s: &str) -> Result<usize, String> {
+    match s.trim().parse::<usize>() {
+        Ok(n) if n > 0 => Ok(n),
+        _ => Err("expected a positive number of files, e.g. 10".to_string()),
+    }
 }
 
 /// Whether a filter rule includes or excludes paths.
@@ -407,13 +456,15 @@ impl Args {
         self.stats != StatsMode::Off
     }
 
-    /// History window for hot spots, or `None` when they are off.
+    /// History window for hot spots, or `None` when they are off. Any
+    /// hot spot option turns them on.
     pub fn hot_span(&self) -> Option<Span> {
-        if self.hot || self.hot_since.is_some() {
-            Some(self.hot_since.clone().unwrap_or_default())
-        } else {
-            None
-        }
+        let on = self.hot
+            || self.hot_since.is_some()
+            || self.hot_top.is_some()
+            || self.hot_metric.is_some()
+            || self.sort == SortOrder::Hot;
+        on.then(|| self.hot_since.clone().unwrap_or_default())
     }
 
     /// Check if fun mode is enabled

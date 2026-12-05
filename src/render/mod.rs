@@ -8,7 +8,7 @@ pub use renderer::Renderer;
 pub use terminal::TerminalRenderer;
 
 use crate::cli::Args;
-use crate::hotspot::HeatMap;
+use crate::hotspot::HotSpots;
 use crate::terminal::capabilities::TerminalCapabilities;
 use crate::terminal::detect::TerminalDetector;
 
@@ -16,15 +16,15 @@ use crate::terminal::detect::TerminalDetector;
 pub fn create_renderer<'a>(
     args: &'a Args,
     _capabilities: &TerminalCapabilities,
-    heat: Option<&'a HeatMap>,
+    hot: Option<&'a HotSpots>,
 ) -> Box<dyn Renderer + 'a> {
     let detector = TerminalDetector::new();
     let is_tty = detector.is_tty();
 
     if is_tty {
-        Box::new(TerminalRenderer::new(args).with_heat(heat))
+        Box::new(TerminalRenderer::new(args).with_hot_spots(hot))
     } else {
-        Box::new(PipeRenderer::new(args).with_heat(heat))
+        Box::new(PipeRenderer::new(args).with_hot_spots(hot))
     }
 }
 
@@ -55,6 +55,9 @@ mod tests {
             contents_mode: crate::cli::ContentsMode::Head,
             hot: false,
             hot_since: None,
+            hot_top: None,
+            hot_metric: None,
+            sort: crate::cli::SortOrder::Name,
             safe: true,
             unsafe_mode: false,
             filter_rules: vec![],

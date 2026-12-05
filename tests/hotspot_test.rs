@@ -243,8 +243,156 @@ fn hot_flags_are_documented_in_help() {
     assert!(short.contains("--hot"), "{}", short);
 
     let (long, _, _) = run_tree2md(["--help"]);
-    assert!(long.contains("--hot-since"), "{}", long);
+    for flag in ["--hot-since", "--hot-top", "--hot-metric", "--sort"] {
+        assert!(long.contains(flag), "{} missing:\n{}", flag, long);
+    }
     assert!(long.contains("HOT SPOTS:"), "{}", long);
+}
+
+#[test]
+fn directories_count_each_commit_beneath_them_once() {
+    let (_tmp, root) = repo();
+    // One commit touching two files under src/ counts once for src/.
+    commit(&root, 2, &["src/hot.rs", "src/warm.rs"], "fn both() {}\n");
+    let (out, _) = run_ok(&[p(&root), "--hot".into()]);
+
+    assert!(
+        out.contains("├── src/  (5 commits/90d)\n") || out.contains("└── src/  (5 commits/90d)\n"),
+        "{}",
+        out
+    );
+}
+
+#[test]
+fn depth_limit_still_counts_and_ranks_deeper_files() {
+    let (_tmp, root) = repo();
+    let (out, _) = run_ok(&[p(&root), "--hot".into(), "-L".into(), "1".into()]);
+
+    // src/ is shown without its files, but its total and the ranking cover them.
+    assert!(out.contains("src/  (4 commits/90d)"), "{}", out);
+    assert!(!out.contains("hot.rs  ("), "{}", out);
+    assert!(out.contains("1. src/hot.rs: 3 commits"), "{}", out);
+}
+
+#[test]
+fn depth_limit_keeps_filtered_files_out_of_totals() {
+    let (_tmp, root) = repo();
+    for i in 0..5 {
+        commit(&root, 1, &["src/.env"], &format!("KEY={}\n", i));
+    }
+    let (out, _) = run_ok(&[p(&root), "--hot".into(), "-L".into(), "1".into()]);
+
+    assert!(out.contains("src/  (4 commits/90d)"), "{}", out);
+    assert!(!out.contains(".env"), "{}", out);
+}
+
+#[test]
+fn depth_limit_works_with_paths_from_stdin() {
+    let (_tmp, root) = repo();
+    let out = Command::new(assert_cmd::cargo::cargo_bin("tree2md"))
+        .current_dir(&root)
+        .args([".", "--paths-from", "-", "-L", "1", "--hot"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            child.stdin.take().unwrap().write_all(b"src/hot.rs\n")?;
+            child.wait_with_output()
+        })
+        .expect("run tree2md");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = String::from_utf8_lossy(&out.stdout);
+
+    // The walk without the depth limit reuses the list read from stdin: had
+    // it read stdin again (now empty), nothing would be ranked.
+    assert!(
+        out.contains("**Hot spots** (commits in the last 90d):\n1. src/hot.rs: 3 commits"),
+        "{}",
+        out
+    );
+    assert!(!out.contains("warm.rs"), "{}", out);
+}
+
+#[test]
+fn sort_hot_orders_hottest_first_and_implies_hot() {
+    let (_tmp, root) = repo();
+    commit(&root, 1, &["docs/guide.md"], "# Guide\n");
+    let (out, _) = run_ok(&[p(&root), "--sort".into(), "hot".into()]);
+
+    let pos = |needle: &str| {
+        out.find(needle)
+            .unwrap_or_else(|| panic!("{} missing:\n{}", needle, out))
+    };
+    assert!(pos("src/") < pos("docs/"), "{}", out);
+    assert!(pos("hot.rs  (") < pos("warm.rs  ("), "{}", out);
+    assert!(pos("warm.rs  (") < pos("cold.rs  ("), "{}", out);
+}
+
+#[test]
+fn hot_top_shows_only_the_hottest_files() {
+    let (_tmp, root) = repo();
+    commit(&root, 1, &["docs/guide.md"], "# Guide\n");
+    let (out, _) = run_ok(&[p(&root), "--hot-top".into(), "1".into()]);
+
+    assert!(out.contains("hot.rs  (1 lines, 3 commits/90d)"), "{}", out);
+    for gone in ["warm.rs", "cold.rs", "docs/", "guide.md"] {
+        assert!(!out.contains(gone), "{} should be pruned:\n{}", gone, out);
+    }
+    assert!(out.contains("1. src/hot.rs"), "{}", out);
+    assert!(!out.contains("2. "), "{}", out);
+}
+
+#[test]
+fn hot_metric_changes_the_ranking() {
+    let (_tmp, root) = repo();
+    let big: String = (0..40).map(|i| format!("line {}\n", i)).collect();
+    commit(&root, 1, &["src/big.rs"], &big);
+
+    let (out, _) = run_ok(&[p(&root), "--hot".into()]);
+    assert!(out.contains("1. src/hot.rs"), "{}", out);
+
+    let (out, _) = run_ok(&[p(&root), "--hot-metric".into(), "churn".into()]);
+    assert!(
+        out.contains("**Hot spots** (last 90d, by lines changed):\n1. src/big.rs: 1 commit, +40/-0, 1d ago\n"),
+        "{}",
+        out
+    );
+
+    let (out, _) = run_ok(&[p(&root), "--hot-metric".into(), "risk".into()]);
+    assert!(
+        out.contains("1. src/big.rs: 1 commit, +40/-0, 40 lines, 1d ago"),
+        "{}",
+        out
+    );
+
+    let (out, _) = run_ok(&[p(&root), "--hot-metric".into(), "recency".into()]);
+    // warm.rs (5 days ago) outweighs nothing; hot.rs has three commits 10 days ago.
+    assert!(out.contains("by recency"), "{}", out);
+    assert!(
+        out.contains("1. src/hot.rs: 3 commits, +3/-3, score "),
+        "{}",
+        out
+    );
+}
+
+#[test]
+fn hot_options_reject_invalid_values() {
+    for args in [
+        ["--hot-top", "0"],
+        ["--hot-top", "x"],
+        ["--hot-metric", "size"],
+        ["--sort", "size"],
+    ] {
+        let (_, err, success) = run_tree2md(["."].into_iter().chain(args));
+        assert!(!success, "{:?} should fail", args);
+        assert!(err.contains(args[0]), "{:?}: {}", args, err);
+    }
 }
 
 /// A line that differs between calls, so each commit has a real change.

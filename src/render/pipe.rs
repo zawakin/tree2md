@@ -4,7 +4,7 @@ use crate::content::truncate::{
     collapse_at_indent, find_head_n, find_nest_threshold, truncate_head_lines,
 };
 use crate::fs_tree::{LocCounter, Node};
-use crate::hotspot::{self, HeatMap};
+use crate::hotspot::{self, FileHeat, HotSpots};
 use crate::language::detect_lang;
 use crate::output::hotspots::{commits_label, render_hot_spots};
 use crate::output::stats::Stats;
@@ -19,7 +19,7 @@ pub struct PipeRenderer<'a> {
     emoji_mapper: EmojiMapper,
     stats: Stats,
     loc_counter: LocCounter,
-    heat: Option<&'a HeatMap>,
+    hot: Option<&'a HotSpots>,
     output: String,
 }
 
@@ -30,15 +30,25 @@ impl<'a> PipeRenderer<'a> {
             emoji_mapper: EmojiMapper::new(false), // no emoji in pipe mode
             stats: Stats::new(),
             loc_counter: LocCounter::new(args.loc.clone()),
-            heat: None,
+            hot: None,
             output: String::new(),
         }
     }
 
-    /// Annotate files with their git change history (`--hot`).
-    pub fn with_heat(mut self, heat: Option<&'a HeatMap>) -> Self {
-        self.heat = heat;
+    /// Annotate files and directories with their git change history (`--hot`).
+    pub fn with_hot_spots(mut self, hot: Option<&'a HotSpots>) -> Self {
+        self.hot = hot;
         self
+    }
+
+    /// `N commits/90d` for a file or directory that changed in the window.
+    fn commits_note(&self, heat: Option<FileHeat>) -> Option<String> {
+        let (heat, hot) = (heat?, self.hot?);
+        Some(format!(
+            "{}/{}",
+            commits_label(heat.commits),
+            hot.map.span.label
+        ))
     }
 
     fn render_ir_dir(&mut self, dir: &IrDir, prefix: &str) {
@@ -53,7 +63,11 @@ impl<'a> PipeRenderer<'a> {
             let continuation = if is_last { "    " } else { "│   " };
 
             self.output
-                .push_str(&format!("{}{}{}/\n", prefix, branch, subdir.name));
+                .push_str(&format!("{}{}{}/", prefix, branch, subdir.name));
+            if let Some(note) = self.commits_note(subdir.heat) {
+                self.output.push_str(&format!("  ({})", note));
+            }
+            self.output.push('\n');
 
             let new_prefix = format!("{}{}", prefix, continuation);
             self.render_ir_dir(subdir, &new_prefix);
@@ -73,13 +87,7 @@ impl<'a> PipeRenderer<'a> {
             if let Some(loc) = file.loc {
                 notes.push(format!("{} lines", loc));
             }
-            if let (Some(heat), Some(map)) = (file.heat, self.heat) {
-                notes.push(format!(
-                    "{}/{}",
-                    commits_label(heat.commits),
-                    map.span.label
-                ));
-            }
+            notes.extend(self.commits_note(file.heat));
             if !notes.is_empty() {
                 self.output.push_str(&format!("  ({})", notes.join(", ")));
             }
@@ -238,7 +246,7 @@ impl<'a> Renderer for PipeRenderer<'a> {
             emoji_mapper: &self.emoji_mapper,
             stats: &mut self.stats,
             loc_counter: &self.loc_counter,
-            heat: self.heat,
+            heat: self.hot.map(|h| &h.map),
         };
 
         let ir = build_ir(root, &mut ctx);
@@ -251,10 +259,9 @@ impl<'a> Renderer for PipeRenderer<'a> {
         if self.args.should_show_stats() {
             self.output.push('\n');
             self.output.push_str(&self.render_stats(&self.stats));
-            if let Some(heat) = self.heat {
+            if let Some(hot) = self.hot {
                 self.output.push('\n');
-                self.output
-                    .push_str(&render_hot_spots(&ir.hot_files(), heat, hotspot::now()));
+                self.output.push_str(&render_hot_spots(hot, hotspot::now()));
             }
         }
 
@@ -303,6 +310,9 @@ mod tests {
             contents_mode: ContentsMode::Head,
             hot: false,
             hot_since: None,
+            hot_top: None,
+            hot_metric: None,
+            sort: crate::cli::SortOrder::Name,
             safe: true,
             unsafe_mode: false,
             filter_rules: vec![],
