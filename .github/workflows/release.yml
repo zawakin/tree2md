@@ -152,6 +152,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write      # trusted publishing: exchange the job's OIDC token for a crates.io token
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -175,8 +176,16 @@ jobs:
           cargo search tree2md --limit 1 | grep -q "tree2md = \"$VERSION\"" && \
             (echo "::error::Version $VERSION already on crates.io"; exit 1) || true
 
+      # Trusted publishing: crates.io issues a token valid for this job only
+      # (revoked in the action's post step), for this repository's
+      # release.yml as configured in the crate's settings. No long-lived
+      # registry token is stored in the repository.
+      - name: Authenticate with crates.io
+        id: crates-io-auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
       - name: Publish
         env:
           # Read by cargo from the environment; not passed on the command line.
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
         run: cargo publish --locked

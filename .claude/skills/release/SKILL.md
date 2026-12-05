@@ -75,12 +75,12 @@ Monitors the release workflow triggered by the tag push. Reports:
 
 1. **Build** — cross-compile for Linux, macOS, Windows + SHA256 checksums
 2. **Release** — create GitHub Release with binaries and changelog notes
-3. **Publish** — publish to crates.io
+3. **Publish** — publish to crates.io via trusted publishing: the job exchanges its GitHub OIDC token for a crates.io token valid for that job only (`rust-lang/crates-io-auth-action`). No registry token is stored in the repository.
 
 ## Troubleshooting: crates.io Publish Failure
 
 Common causes:
-- **Token issue** — check `CARGO_REGISTRY_TOKEN` secret in repo settings
+- **Authentication (403)** — the crate's trusted publisher on crates.io (crate settings → Trusted Publishing) must name owner `zawakin`, repository `tree2md`, workflow `release.yml`, no environment. A renamed workflow file or an added `environment:` breaks the match.
 - **Already published** — version already exists on crates.io
 - **Dirty Cargo.lock** — ensure `Cargo.lock` is committed
 
