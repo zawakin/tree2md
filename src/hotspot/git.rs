@@ -79,14 +79,26 @@ pub fn read_log(dir: &Path, days: u32) -> Result<(Log, bool), String> {
     Ok((parse_log(&output.stdout), is_shallow(dir)))
 }
 
+/// Blobs larger than this are not diffed: git treats them as binary, so
+/// numstat reports `-` and their commits count without lines changed.
+///
+/// Counting lines means diffing every changed blob of every commit, and a
+/// large generated file dominates that: in a repository whose 14 MB JSON
+/// changed by ~200,000 lines per commit, `git log --numstat` over 90 days
+/// took 21.8 s, and 1.1 s with this limit. Hand-written source files are
+/// rarely this large.
+pub const DIFF_SIZE_LIMIT: &str = "1m";
+
 /// A git command in `dir` that ignores user settings which would change
-/// `git log`'s output: signatures printed into it, or `--follow` applied to
-/// the single `.` pathspec.
+/// `git log`'s output (signatures printed into it, `--follow` applied to the
+/// single `.` pathspec) and skips diffing blobs over `DIFF_SIZE_LIMIT`.
 fn git(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(dir)
         .args(["-c", "log.showSignature=false", "-c", "log.follow=false"])
+        .arg("-c")
+        .arg(format!("core.bigFileThreshold={}", DIFF_SIZE_LIMIT))
         .stdin(Stdio::null());
     cmd
 }
