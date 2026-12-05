@@ -6,6 +6,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `--hot` is much faster in repositories with large changing files. Counting lines changed meant diffing every changed file of every commit, and large generated files dominated that: in a repository with a 14 MB generated JSON that changed by ~200,000 lines per commit, `--hot` took 22.7 s; it now takes 1.4 s. Files over 1 MiB are no longer diffed: like binary files, they count their commits but not lines changed.
+
 ## [0.14.0] - 2026-12-05
 
 ### Added

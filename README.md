@@ -208,6 +208,7 @@ With `-c --max-chars`, the budget favors what is being edited: in the default `h
 - Lockfiles (`Cargo.lock`, `package-lock.json`, `go.sum`, …) and changelogs are left out: they change with every dependency bump or release.
 - Commits that touch more than 50 files (mass reformatting, renames, vendoring) are skipped and the count of skipped commits is shown in the header.
 - History follows renames: commits made under a file's old name count toward its current name. Merge commits are not counted.
+- Files over 1 MiB, like binary files, count their commits but not lines changed: git does not diff them, which keeps `--hot` fast in repositories with large generated files.
 - Authors are counted by email (respecting `.mailmap`); emails are never printed.
 - Outside a git repository `--hot` prints a warning and the tree is shown without it. In a shallow clone only the fetched history is counted.
 

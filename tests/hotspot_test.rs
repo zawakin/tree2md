@@ -478,6 +478,33 @@ fn max_chars_gives_hot_files_more_of_the_budget() {
     assert_eq!(out.matches("... (14 lines omitted)").count(), 2, "{}", out);
 }
 
+#[test]
+fn files_over_the_diff_size_limit_count_commits_but_not_lines() {
+    // Over 1 MiB, git does not diff the file: diffing large generated files
+    // is what made `--hot` slow on big repositories.
+    let big = |tag: &str| -> String {
+        (0..100_000)
+            .map(|i| format!("{} line {:06}\n", tag, i))
+            .collect()
+    };
+    assert!(big("a").len() > 1024 * 1024);
+    let (_tmp, root) = repo();
+    commit(&root, 2, &["gen/big.json"], &big("a"));
+    commit(&root, 1, &["gen/big.json"], &big("b"));
+    let (out, _) = run_ok(&[p(&root), "--hot".into()]);
+
+    assert!(
+        out.contains("src/hot.rs: 3 commits, 1 author, +3/-3"),
+        "{}",
+        out
+    );
+    assert!(
+        out.contains("gen/big.json: 2 commits, 1 author, +0/-0"),
+        "{}",
+        out
+    );
+}
+
 /// A line that differs between calls, so each commit has a real change.
 fn rand_line() -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};
