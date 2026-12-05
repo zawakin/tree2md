@@ -1,4 +1,5 @@
 use crate::fs_tree::{LocCounter, Node};
+use crate::hotspot::{FileHeat, HeatMap};
 use crate::output::stats::Stats;
 use crate::profile::{EmojiMapper, FileType};
 use std::path::PathBuf;
@@ -16,6 +17,8 @@ pub struct IrFile {
     pub loc: Option<usize>,
     #[allow(dead_code)]
     pub size_bytes: u64,
+    /// Change history within the hot spot window (`--hot`), if the file changed.
+    pub heat: Option<FileHeat>,
 }
 
 /// Intermediate representation for a directory
@@ -32,6 +35,8 @@ pub struct AggregationContext<'a> {
     pub emoji_mapper: &'a EmojiMapper,
     pub stats: &'a mut Stats,
     pub loc_counter: &'a LocCounter,
+    /// Git change history to attach to files (`--hot`).
+    pub heat: Option<&'a HeatMap>,
 }
 
 /// Build the intermediate representation from the filesystem tree
@@ -79,6 +84,8 @@ fn build_ir_node(node: &Node, ctx: &mut AggregationContext) -> IrDir {
                 .map(|m| m.len())
                 .unwrap_or(0);
 
+            let heat = ctx.heat.and_then(|h| h.get(&child.display_path));
+
             // Create IR file
             let ir_file = IrFile {
                 name: child.name.clone(),
@@ -88,6 +95,7 @@ fn build_ir_node(node: &Node, ctx: &mut AggregationContext) -> IrDir {
                 emoji,
                 loc,
                 size_bytes,
+                heat,
             };
 
             files.push(ir_file);
@@ -107,6 +115,28 @@ fn build_ir_node(node: &Node, ctx: &mut AggregationContext) -> IrDir {
 
 /// Extension methods for IR nodes to simplify rendering
 impl IrDir {
+    /// Files in this tree that changed within the hot spot window, hottest
+    /// first: most commits, then most lines changed, then by path.
+    pub fn hot_files(&self) -> Vec<&IrFile> {
+        let mut files = Vec::new();
+        self.collect_hot_files(&mut files);
+        files.sort_by(|a, b| {
+            let (ha, hb) = (a.heat.unwrap_or_default(), b.heat.unwrap_or_default());
+            hb.commits
+                .cmp(&ha.commits)
+                .then_with(|| hb.churn().cmp(&ha.churn()))
+                .then_with(|| a.display_path.cmp(&b.display_path))
+        });
+        files
+    }
+
+    fn collect_hot_files<'a>(&'a self, out: &mut Vec<&'a IrFile>) {
+        for dir in &self.dirs {
+            dir.collect_hot_files(out);
+        }
+        out.extend(self.files.iter().filter(|f| f.heat.is_some()));
+    }
+
     /// Get total count of immediate children (files and directories)
     #[allow(dead_code)]
     pub fn immediate_child_count(&self) -> (usize, usize) {
@@ -168,6 +198,7 @@ mod tests {
             emoji_mapper: &emoji_mapper,
             stats: &mut stats,
             loc_counter: &loc_counter,
+            heat: None,
         };
 
         let ir = build_ir(&root, &mut ctx);
@@ -198,6 +229,7 @@ mod tests {
                     emoji: String::new(),
                     loc: None,
                     size_bytes: 0,
+                    heat: None,
                 },
                 IrFile {
                     name: "file2.txt".to_string(),
@@ -207,6 +239,7 @@ mod tests {
                     emoji: String::new(),
                     loc: None,
                     size_bytes: 0,
+                    heat: None,
                 },
             ],
             dirs: vec![IrDir {

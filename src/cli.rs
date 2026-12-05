@@ -1,3 +1,4 @@
+use crate::hotspot::{parse_span, Span};
 use clap::error::ErrorKind;
 use clap::{Parser, ValueEnum};
 
@@ -102,6 +103,10 @@ OUTPUT MODES (auto-detected):
   Pipe   Simple tree + line counts — ideal for pbcopy or LLM pipes
   -c     Tree + file contents (code-fenced) — full context for agents
   -c --max-chars N   Truncate contents to fit within N characters
+
+HOT SPOTS:
+  --hot                Mark files that changed most often in git history
+  --hot-since 30d      History window (d, w, m, y; default 90d)
 
 FILTERING:
   -L N                 Limit depth to N levels
@@ -272,6 +277,21 @@ pub struct Args {
     )]
     pub contents_mode: ContentsMode,
 
+    // ==================== Hot spots ====================
+    /// Mark the files that changed most often in recent git history
+    #[arg(long = "hot", help_heading = "Hot spots")]
+    pub hot: bool,
+
+    /// History window for --hot: 30d, 12w, 6m, 1y (default: 90d). Implies --hot
+    #[arg(
+        long = "hot-since",
+        value_name = "SPAN",
+        value_parser = parse_span,
+        help_heading = "Hot spots",
+        hide_short_help = true
+    )]
+    pub hot_since: Option<Span>,
+
     // ==================== Safety & Security ====================
     /// Apply safety filters (enabled by default)
     #[arg(long = "safe", help_heading = "Safety", hide_short_help = true)]
@@ -385,6 +405,15 @@ impl Args {
     /// Check if stats should be shown
     pub fn should_show_stats(&self) -> bool {
         self.stats != StatsMode::Off
+    }
+
+    /// History window for hot spots, or `None` when they are off.
+    pub fn hot_span(&self) -> Option<Span> {
+        if self.hot || self.hot_since.is_some() {
+            Some(self.hot_since.clone().unwrap_or_default())
+        } else {
+            None
+        }
     }
 
     /// Check if fun mode is enabled

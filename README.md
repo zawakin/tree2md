@@ -132,6 +132,15 @@ This checks that the file was built by this repository's release workflow from t
 | `--stats {off\|min\|full}` | Statistics display (default: `full`) |
 | `--loc {off\|fast\|accurate}` | Line counting mode (default: `fast`) |
 
+### Hot spots
+
+| Flag | Description |
+|------|-------------|
+| `--hot` | Mark the files that changed most often in git history |
+| `--hot-since <SPAN>` | History window: `30d`, `12w`, `6m`, `1y` (default: `90d`). Implies `--hot` |
+
+See [Hot spots](#hot-spots) below.
+
 ### Fun & Style
 
 | Flag | Description |
@@ -147,6 +156,36 @@ This checks that the file was built by this repository's release workflow from t
 |------|-------------|
 | `--safe` | Apply safety filters (default) |
 | `--unsafe` | Disable all safety filters |
+
+---
+
+## Hot spots
+
+`--hot` reads the target's git history and shows where the code is being edited:
+
+```bash
+tree2md --hot                  # last 90 days
+tree2md src --hot-since 6m     # a subdirectory, last 6 months
+```
+
+Each changed file gets its commit count, and a ranked list follows the stats:
+
+```
+├── cli.rs  (427 lines, 9 commits/1y)
+└── main.rs  (140 lines, 3 commits/1y)
+
+**Hot spots** (commits in the last 1y):
+1. cli.rs: 9 commits, +251/-305, 3mo ago
+2. fs_tree/build.rs: 8 commits, +233/-130, 1mo ago
+```
+
+In the terminal, the ten hottest files are marked with 🔥 and their commit count.
+
+- Only files shown in the tree are counted and ranked: `-I`/`-X`, `-L`, gitignore and the safety filter apply as usual, so an excluded secret file never appears however often it changed.
+- Lockfiles (`Cargo.lock`, `package-lock.json`, `go.sum`, …) and changelogs are left out: they change with every dependency bump or release.
+- Commits that touch more than 50 files (mass reformatting, renames, vendoring) are skipped and the count of skipped commits is shown in the header.
+- Merge commits are not counted. A renamed file's history before the rename is not carried over.
+- Outside a git repository `--hot` prints a warning and the tree is shown without it. In a shallow clone only the fetched history is counted.
 
 ---
 
@@ -182,6 +221,12 @@ tree2md . -c -I "*.rs" -I "*.toml" | pbcopy
 
 ```bash
 tree2md . -c --max-chars 30000 | pbcopy
+```
+
+**Find where the code is being edited**
+
+```bash
+tree2md . --hot-since 30d
 ```
 
 **Quick project overview**

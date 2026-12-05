@@ -1,5 +1,7 @@
 use crate::cli::Args;
 use crate::fs_tree::{LocCounter, Node};
+use crate::hotspot::{self, HeatMap, TOP_N};
+use crate::output::hotspots::render_hot_spots;
 use crate::output::stats::Stats;
 use crate::profile::{EmojiMapper, FileType};
 use crate::render::pipeline::{build_ir, AggregationContext, IrDir, IrFile};
@@ -7,7 +9,8 @@ use crate::render::renderer::{OutputFormat, Renderer};
 use crate::terminal::capabilities::TerminalCapabilities;
 use crate::terminal::detect::TerminalDetector;
 use crate::util::format::{format_loc_display, is_global_outlier, loc_category, loc_to_bar};
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 /// Terminal renderer with Unicode tree branches
 pub struct TerminalRenderer<'a> {
@@ -18,6 +21,10 @@ pub struct TerminalRenderer<'a> {
     loc_counter: LocCounter,
     output: String,
     global_threshold: usize, // Threshold for global outliers (95th percentile)
+    use_emoji: bool,
+    heat: Option<&'a HeatMap>,
+    /// Files listed in the "Hot spots" section, marked in the tree too.
+    hot_marks: HashSet<PathBuf>,
 }
 
 impl<'a> TerminalRenderer<'a> {
@@ -51,7 +58,16 @@ impl<'a> TerminalRenderer<'a> {
             loc_counter: LocCounter::new(args.loc.clone()),
             output: String::new(),
             global_threshold: 0,
+            use_emoji,
+            heat: None,
+            hot_marks: HashSet::new(),
         }
+    }
+
+    /// Mark the hottest files from their git change history (`--hot`).
+    pub fn with_heat(mut self, heat: Option<&'a HeatMap>) -> Self {
+        self.heat = heat;
+        self
     }
 
     #[allow(clippy::only_used_in_recursion)]
@@ -175,6 +191,15 @@ impl<'a> TerminalRenderer<'a> {
             ));
         }
 
+        if let Some(heat) = file.heat {
+            if self.hot_marks.contains(&file.display_path) {
+                let mark = if self.use_emoji { "🔥" } else { "hot:" };
+                let sep = if file.loc.is_some() { " " } else { "  " };
+                self.output
+                    .push_str(&format!("{}{}{}", sep, mark, heat.commits));
+            }
+        }
+
         self.output.push('\n');
     }
 }
@@ -192,9 +217,16 @@ impl<'a> Renderer for TerminalRenderer<'a> {
             emoji_mapper: &self.emoji_mapper,
             stats: &mut self.stats,
             loc_counter: &self.loc_counter,
+            heat: self.heat,
         };
 
         let ir = build_ir(root, &mut ctx);
+        let hot_files = ir.hot_files();
+        self.hot_marks = hot_files
+            .iter()
+            .take(TOP_N)
+            .map(|f| f.display_path.clone())
+            .collect();
 
         let mut all_files = Vec::new();
         self.collect_all_files(&ir, &mut all_files, 0);
@@ -224,6 +256,11 @@ impl<'a> Renderer for TerminalRenderer<'a> {
         if self.args.should_show_stats() {
             self.output.push('\n');
             self.output.push_str(&self.render_stats(&self.stats));
+            if let Some(heat) = self.heat {
+                self.output.push('\n');
+                self.output
+                    .push_str(&render_hot_spots(&hot_files, heat, hotspot::now()));
+            }
         }
 
         self.output.clone()
@@ -274,6 +311,8 @@ mod tests {
             contents: false,
             max_chars: None,
             contents_mode: crate::cli::ContentsMode::Head,
+            hot: false,
+            hot_since: None,
             safe: true,
             unsafe_mode: false,
             filter_rules: vec![],

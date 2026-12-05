@@ -8,6 +8,7 @@ pub use renderer::Renderer;
 pub use terminal::TerminalRenderer;
 
 use crate::cli::Args;
+use crate::hotspot::HeatMap;
 use crate::terminal::capabilities::TerminalCapabilities;
 use crate::terminal::detect::TerminalDetector;
 
@@ -15,14 +16,15 @@ use crate::terminal::detect::TerminalDetector;
 pub fn create_renderer<'a>(
     args: &'a Args,
     _capabilities: &TerminalCapabilities,
+    heat: Option<&'a HeatMap>,
 ) -> Box<dyn Renderer + 'a> {
     let detector = TerminalDetector::new();
     let is_tty = detector.is_tty();
 
     if is_tty {
-        Box::new(TerminalRenderer::new(args))
+        Box::new(TerminalRenderer::new(args).with_heat(heat))
     } else {
-        Box::new(PipeRenderer::new(args))
+        Box::new(PipeRenderer::new(args).with_heat(heat))
     }
 }
 
@@ -51,6 +53,8 @@ mod tests {
             contents: false,
             max_chars: None,
             contents_mode: crate::cli::ContentsMode::Head,
+            hot: false,
+            hot_since: None,
             safe: true,
             unsafe_mode: false,
             filter_rules: vec![],
@@ -62,7 +66,7 @@ mod tests {
         // In test environment (not TTY), it resolves to Pipe
         let args = create_test_args();
         let capabilities = TerminalCapabilities::new();
-        let renderer = create_renderer(&args, &capabilities);
+        let renderer = create_renderer(&args, &capabilities, None);
 
         assert_eq!(renderer.output_format(), OutputFormat::Pipe);
     }

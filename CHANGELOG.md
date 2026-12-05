@@ -6,6 +6,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `--hot` shows the hot spots of a git repository: each file that changed within the window is annotated with its commit count (`main.rs  (140 lines, 3 commits/90d)`), and a "Hot spots" section after the stats ranks the ten most changed files with lines added/removed and the age of the last change. In the terminal those ten files are marked with 🔥 in the tree. `--hot-since SPAN` sets the window (`30d`, `12w`, `6m`, `1y`; default `90d`) and implies `--hot`. Only files shown in the tree are counted, so filters and the safety preset apply. Lockfiles, changelogs, merge commits and commits touching more than 50 files are left out. Outside a git repository the tree is shown with a warning.
+
 ## [0.12.1] - 2026-10-26
 
 ### Security
