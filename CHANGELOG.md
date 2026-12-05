@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-05
+
 ### Fixed
 - `--hot` is much faster in repositories with large changing files. Counting lines changed meant diffing every changed file of every commit, and large generated files dominated that: in a repository with a 14 MB generated JSON that changed by ~200,000 lines per commit, `--hot` took 22.7 s; it now takes 1.4 s. Files over 1 MiB are no longer diffed: like binary files, they count their commits but not lines changed.
 
@@ -422,7 +424,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hidden file support
 - Multi-language support (English/Japanese)
 
-[Unreleased]: https://github.com/zawakin/tree2md/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/zawakin/tree2md/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/zawakin/tree2md/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/zawakin/tree2md/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/zawakin/tree2md/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/zawakin/tree2md/compare/v0.12.0...v0.12.1
