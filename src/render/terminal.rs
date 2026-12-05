@@ -1,6 +1,6 @@
 use crate::cli::Args;
 use crate::fs_tree::{LocCounter, Node};
-use crate::hotspot::{self, HeatMap, TOP_N};
+use crate::hotspot::{self, FileHeat, HotSpots};
 use crate::output::hotspots::render_hot_spots;
 use crate::output::stats::Stats;
 use crate::profile::{EmojiMapper, FileType};
@@ -9,8 +9,7 @@ use crate::render::renderer::{OutputFormat, Renderer};
 use crate::terminal::capabilities::TerminalCapabilities;
 use crate::terminal::detect::TerminalDetector;
 use crate::util::format::{format_loc_display, is_global_outlier, loc_category, loc_to_bar};
-use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Terminal renderer with Unicode tree branches
 pub struct TerminalRenderer<'a> {
@@ -22,9 +21,7 @@ pub struct TerminalRenderer<'a> {
     output: String,
     global_threshold: usize, // Threshold for global outliers (95th percentile)
     use_emoji: bool,
-    heat: Option<&'a HeatMap>,
-    /// Files listed in the "Hot spots" section, marked in the tree too.
-    hot_marks: HashSet<PathBuf>,
+    hot: Option<&'a HotSpots>,
 }
 
 impl<'a> TerminalRenderer<'a> {
@@ -59,15 +56,22 @@ impl<'a> TerminalRenderer<'a> {
             output: String::new(),
             global_threshold: 0,
             use_emoji,
-            heat: None,
-            hot_marks: HashSet::new(),
+            hot: None,
         }
     }
 
-    /// Mark the hottest files from their git change history (`--hot`).
-    pub fn with_heat(mut self, heat: Option<&'a HeatMap>) -> Self {
-        self.heat = heat;
+    /// Mark the hottest files and directories from their git change
+    /// history (`--hot`).
+    pub fn with_hot_spots(mut self, hot: Option<&'a HotSpots>) -> Self {
+        self.hot = hot;
         self
+    }
+
+    /// `🔥N` (`hot:N` without emoji) for a ranked file or directory.
+    fn hot_mark(&self, heat: Option<FileHeat>, marked: bool) -> Option<String> {
+        let heat = heat.filter(|_| marked)?;
+        let mark = if self.use_emoji { "🔥" } else { "hot:" };
+        Some(format!("{}{}", mark, heat.commits))
     }
 
     #[allow(clippy::only_used_in_recursion)]
@@ -105,7 +109,7 @@ impl<'a> TerminalRenderer<'a> {
             };
 
             self.output.push_str(&format!(
-                "{}{}{}{}/\n",
+                "{}{}{}{}/",
                 prefix,
                 if subdir_is_last {
                     tree_chars.last_branch
@@ -115,6 +119,13 @@ impl<'a> TerminalRenderer<'a> {
                 emoji_str,
                 subdir.name
             ));
+            let marked = self
+                .hot
+                .is_some_and(|h| h.is_marked_dir(&subdir.display_path));
+            if let Some(mark) = self.hot_mark(subdir.heat, marked) {
+                self.output.push_str(&format!("  {}", mark));
+            }
+            self.output.push('\n');
 
             let new_prefix = format!(
                 "{}{}",
@@ -191,13 +202,12 @@ impl<'a> TerminalRenderer<'a> {
             ));
         }
 
-        if let Some(heat) = file.heat {
-            if self.hot_marks.contains(&file.display_path) {
-                let mark = if self.use_emoji { "🔥" } else { "hot:" };
-                let sep = if file.loc.is_some() { " " } else { "  " };
-                self.output
-                    .push_str(&format!("{}{}{}", sep, mark, heat.commits));
-            }
+        let marked = self
+            .hot
+            .is_some_and(|h| h.is_marked_file(&file.display_path));
+        if let Some(mark) = self.hot_mark(file.heat, marked) {
+            let sep = if file.loc.is_some() { " " } else { "  " };
+            self.output.push_str(&format!("{}{}", sep, mark));
         }
 
         self.output.push('\n');
@@ -217,16 +227,10 @@ impl<'a> Renderer for TerminalRenderer<'a> {
             emoji_mapper: &self.emoji_mapper,
             stats: &mut self.stats,
             loc_counter: &self.loc_counter,
-            heat: self.heat,
+            heat: self.hot.map(|h| &h.map),
         };
 
         let ir = build_ir(root, &mut ctx);
-        let hot_files = ir.hot_files();
-        self.hot_marks = hot_files
-            .iter()
-            .take(TOP_N)
-            .map(|f| f.display_path.clone())
-            .collect();
 
         let mut all_files = Vec::new();
         self.collect_all_files(&ir, &mut all_files, 0);
@@ -256,10 +260,9 @@ impl<'a> Renderer for TerminalRenderer<'a> {
         if self.args.should_show_stats() {
             self.output.push('\n');
             self.output.push_str(&self.render_stats(&self.stats));
-            if let Some(heat) = self.heat {
+            if let Some(hot) = self.hot {
                 self.output.push('\n');
-                self.output
-                    .push_str(&render_hot_spots(&hot_files, heat, hotspot::now()));
+                self.output.push_str(&render_hot_spots(hot, hotspot::now()));
             }
         }
 
@@ -313,6 +316,9 @@ mod tests {
             contents_mode: crate::cli::ContentsMode::Head,
             hot: false,
             hot_since: None,
+            hot_top: None,
+            hot_metric: None,
+            sort: crate::cli::SortOrder::Name,
             safe: true,
             unsafe_mode: false,
             filter_rules: vec![],

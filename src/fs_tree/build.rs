@@ -10,19 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
 
-/// Build tree using WalkBuilder for unified gitignore support with MatcherEngine
-pub fn build_tree(
-    path: &str,
-    args: &Args,
-    root_path: &Path,
-    display_root: &Path,
-) -> io::Result<Node> {
-    // Create MatchSpec from CLI arguments
-    let spec = MatchSpec::from_args(args, Path::new(path))?;
-    build_tree_with_spec(path, args, &spec, root_path, display_root)
-}
-
-/// Build tree using the MatcherEngine architecture
+/// Build tree using the MatcherEngine architecture. The spec is built by
+/// the caller (`MatchSpec::from_args`) so one spec can serve several walks:
+/// it may have consumed stdin (`--paths-from -`).
 pub fn build_tree_with_spec(
     path: &str,
     args: &Args,

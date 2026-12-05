@@ -6,6 +6,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Directories now show hot spot totals too: `src/  (21 commits/90d)` counts the commits that touched anything beneath the directory (each commit once). With `-L`, directories at the depth limit still report their hidden contents, and the "Hot spots" ranking lists files below the limit; previously both stopped at the depth limit. The filters still decide which files count. In the terminal the ten hottest directories are marked with 🔥 like files.
+- `--hot-top N` shows only the N hottest files and the directories leading to them; with `-c` only their contents are included.
+- `--sort hot` orders each directory's entries hottest first (directories still before files).
+- `--hot-metric {commits,recency,churn,risk}` chooses what makes a file hot for the ranking, the 🔥 marks, `--hot-top` and `--sort hot`: number of commits (default), commits weighted by age (half-life 30 days), lines changed, or lines changed × file size.
+- `--hot-top`, `--sort hot` and `--hot-metric` imply `--hot`.
+
 ## [0.13.0] - 2026-12-05
 
 ### Added

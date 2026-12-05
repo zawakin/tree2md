@@ -28,6 +28,8 @@ pub struct IrDir {
     pub display_path: PathBuf,
     pub files: Vec<IrFile>,
     pub dirs: Vec<IrDir>,
+    /// Change history of everything beneath it (`--hot`).
+    pub heat: Option<FileHeat>,
 }
 
 /// Context for aggregation during IR building
@@ -110,33 +112,12 @@ fn build_ir_node(node: &Node, ctx: &mut AggregationContext) -> IrDir {
         display_path: node.display_path.clone(),
         files,
         dirs,
+        heat: ctx.heat.and_then(|h| h.get_dir(&node.display_path)),
     }
 }
 
 /// Extension methods for IR nodes to simplify rendering
 impl IrDir {
-    /// Files in this tree that changed within the hot spot window, hottest
-    /// first: most commits, then most lines changed, then by path.
-    pub fn hot_files(&self) -> Vec<&IrFile> {
-        let mut files = Vec::new();
-        self.collect_hot_files(&mut files);
-        files.sort_by(|a, b| {
-            let (ha, hb) = (a.heat.unwrap_or_default(), b.heat.unwrap_or_default());
-            hb.commits
-                .cmp(&ha.commits)
-                .then_with(|| hb.churn().cmp(&ha.churn()))
-                .then_with(|| a.display_path.cmp(&b.display_path))
-        });
-        files
-    }
-
-    fn collect_hot_files<'a>(&'a self, out: &mut Vec<&'a IrFile>) {
-        for dir in &self.dirs {
-            dir.collect_hot_files(out);
-        }
-        out.extend(self.files.iter().filter(|f| f.heat.is_some()));
-    }
-
     /// Get total count of immediate children (files and directories)
     #[allow(dead_code)]
     pub fn immediate_child_count(&self) -> (usize, usize) {
@@ -247,7 +228,9 @@ mod tests {
                 display_path: PathBuf::from("test/subdir"),
                 files: vec![],
                 dirs: vec![],
+                heat: None,
             }],
+            heat: None,
         };
 
         assert_eq!(ir_dir.immediate_child_count(), (2, 1));
@@ -258,6 +241,7 @@ mod tests {
             display_path: PathBuf::from("empty"),
             files: vec![],
             dirs: vec![],
+            heat: None,
         };
 
         assert!(empty_dir.is_empty());

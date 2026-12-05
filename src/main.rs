@@ -11,7 +11,9 @@ mod safety;
 mod terminal;
 mod util;
 
-use fs_tree::{build_tree, ProgressTracker};
+use domain::filter::MatchSpec;
+use fs_tree::build::build_tree_with_spec;
+use fs_tree::ProgressTracker;
 use std::io;
 use std::path::Path;
 use terminal::animation::AnimationRunner;
@@ -66,13 +68,43 @@ fn main() -> io::Result<()> {
         std::thread::spawn(move || hotspot::collect(&dir, &span))
     });
 
-    // Build tree using unified WalkBuilder approach
-    let root_node = build_tree(&args.target, &args, &root_path, &display_root)?;
+    // Build tree using unified WalkBuilder approach. The spec is built once:
+    // `--paths-from -` reads stdin, which a second walk could not read again.
+    let spec = MatchSpec::from_args(&args, Path::new(&args.target))?;
+    let mut root_node =
+        build_tree_with_spec(&args.target, &args, &spec, &root_path, &display_root)?;
 
     // Stop animation once tree is built
     animation_runner.complete();
 
-    let heat = heat_job.and_then(|job| match job.join() {
+    let hot = heat_job
+        .and_then(join_heat_job)
+        .map(|heat| hot_spots(heat, &args, &spec, &root_node, &root_path, &display_root));
+    if let Some(hot) = &hot {
+        if args.hot_top.is_some() {
+            hot.keep_top(&mut root_node);
+        }
+        if args.sort == cli::SortOrder::Hot {
+            hot.sort_tree(&mut root_node);
+        }
+    }
+
+    // Create terminal capabilities and renderer
+    let capabilities = TerminalCapabilities::new();
+    let mut renderer = render::create_renderer(&args, &capabilities, hot.as_ref());
+    let output = renderer.render_tree(&root_node);
+
+    // Print to stdout
+    print!("{}", output);
+
+    Ok(())
+}
+
+/// Wait for the git history read, warning when it is unavailable.
+fn join_heat_job(
+    job: std::thread::JoinHandle<Result<hotspot::HeatMap, String>>,
+) -> Option<hotspot::HeatMap> {
+    match job.join() {
         Ok(Ok(heat)) => {
             if heat.shallow {
                 eprintln!(
@@ -89,17 +121,40 @@ fn main() -> io::Result<()> {
             eprintln!("Warning: --hot: reading git history failed; hot spots skipped");
             None
         }
-    });
+    }
+}
 
-    // Create terminal capabilities and renderer
-    let capabilities = TerminalCapabilities::new();
-    let mut renderer = render::create_renderer(&args, &capabilities, heat.as_ref());
-    let output = renderer.render_tree(&root_node);
-
-    // Print to stdout
-    print!("{}", output);
-
-    Ok(())
+/// Rank the history of the files the filters show. With `-L` the tree stops
+/// at the depth limit, so the files beneath it are collected by a walk
+/// without the limit: they still count toward their directories and the
+/// ranking, and the same filters decide which ones.
+fn hot_spots(
+    mut heat: hotspot::HeatMap,
+    args: &cli::Args,
+    spec: &MatchSpec,
+    tree: &fs_tree::Node,
+    root_path: &Path,
+    display_root: &Path,
+) -> hotspot::HotSpots {
+    let visible = match args.level {
+        None => hotspot::visible_files(tree),
+        Some(_) => {
+            let unlimited = cli::Args {
+                level: None,
+                ..args.clone()
+            };
+            build_tree_with_spec(&args.target, &unlimited, spec, root_path, display_root)
+                .map(|full| hotspot::visible_files(&full))
+                .unwrap_or_else(|_| hotspot::visible_files(tree))
+        }
+    };
+    heat.retain_files(|path| visible.contains(path));
+    hotspot::HotSpots::new(
+        heat,
+        args.hot_metric.unwrap_or_default(),
+        args.hot_top.unwrap_or(hotspot::TOP_N),
+        root_path,
+    )
 }
 
 #[cfg(test)]
@@ -131,8 +186,9 @@ mod tests {
 
         let args = Args::parse_from(&["tree2md", temp_path.to_str().unwrap()]);
         let display_root = temp_path.to_path_buf();
-        let tree =
-            build_tree(temp_path.to_str().unwrap(), &args, temp_path, &display_root).unwrap();
+        let target = temp_path.to_str().unwrap();
+        let spec = MatchSpec::from_args(&args, temp_path).unwrap();
+        let tree = build_tree_with_spec(target, &args, &spec, temp_path, &display_root).unwrap();
 
         assert!(tree.is_dir);
         assert!(tree.children.len() >= 2);
